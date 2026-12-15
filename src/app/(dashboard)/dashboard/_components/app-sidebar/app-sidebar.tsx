@@ -26,7 +26,9 @@ import {
   Home01Icon,
   UserGroupIcon,
   InformationCircleIcon,
-  Delete02Icon
+  Delete02Icon,
+  IdIcon,
+  Settings02Icon
 } from '@hugeicons/core-free-icons'
 import Image from 'next/image'
 import logo from '~/assets/logo.png'
@@ -64,7 +66,10 @@ export const AppSidebar = ({
       name: string
       type: string
     } | null
-    connectedMember: { photo: string | null } | null
+    connectedMember: {
+      photo: string | null
+      registerNumber: string | null
+    } | null
   }
   /**
    * The `pulihkan` cell, answered by the matrix on the server. It is passed in
@@ -76,7 +81,7 @@ export const AppSidebar = ({
   /**
    * `requireMemberTrashAccess` answered server-side (ADR 0021) — Root and
    * BPK, not the wider `menuPembinaan` allowlist (`bph`, `bpk`, `root`):
-   * BPH reads Kekaderan but holds no write privilege there, restore Kader
+   * BPH reads Kaderisasi but holds no write privilege there, restore Kader
    * included.
    */
   canRestoreMemberTrash?: boolean
@@ -113,6 +118,27 @@ export const AppSidebar = ({
     }
   ]
 
+  /**
+   * Akun Kader (spec: `role = 'member'`) sees exactly three entries total —
+   * `menuUtama`'s Dashboard, plus these two. Every other group below
+   * (Pembinaan, Organisasi, Publikasi, Halaman Publik) is gated to roles that
+   * don't include `member`, so they fall away on their own.
+   */
+  const menuAkunKader = [
+    {
+      title: 'Profil Saya',
+      url: user.connectedMember?.registerNumber
+        ? `/dashboard/profile/${user.connectedMember.registerNumber}`
+        : '/dashboard',
+      icon: <HugeiconsIcon icon={IdIcon} strokeWidth={2} />
+    },
+    {
+      title: 'Pengaturan Akun',
+      url: '/dashboard/user/account',
+      icon: <HugeiconsIcon icon={Settings02Icon} strokeWidth={2} />
+    }
+  ]
+
   const menuPembinaan = [
     {
       title: 'Data Kader',
@@ -127,7 +153,7 @@ export const AppSidebar = ({
       roles: ['bph', 'bpk', 'root']
     },
     {
-      title: 'Perangkat Pengkaderan',
+      title: 'Perangkat',
       url: '/dashboard/perangkat',
       icon: <HugeiconsIcon icon={TeacherIcon} strokeWidth={2} />,
       roles: ['bpk', 'root']
@@ -188,7 +214,8 @@ export const AppSidebar = ({
   const userData = {
     name: user?.displayName ?? 'User',
     email: user?.connectedOrganization?.name ?? 'No Organization',
-    avatar: user?.connectedMember?.photo ?? ''
+    avatar: user?.connectedMember?.photo ?? '',
+    role: user.role
   }
 
   return (
@@ -214,6 +241,7 @@ export const AppSidebar = ({
       </SidebarHeader>
       <SidebarContent>
         <NavMain items={menuUtama} />
+        {user.role === 'member' && <NavMain items={menuAkunKader} />}
         {canAccessPembinaan && (
           <NavMain title='Pembinaan Kader' items={menuPembinaan} />
         )}

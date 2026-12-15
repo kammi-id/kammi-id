@@ -65,7 +65,7 @@ const buildMember = (overrides: Partial<Member> = {}): Member => ({
   ...overrides
 })
 
-const renderSidebar = (member: Member) =>
+const renderSidebar = (member: Member, canEditManaged = true) =>
   render(
     <ProfileEditProvider
       value={{
@@ -75,6 +75,7 @@ const renderSidebar = (member: Member) =>
         careerHistory: [],
         organizationHistory: [],
         canEdit: true,
+        canEditManaged,
         isEditing: true,
         isPending: false
       }}
@@ -84,9 +85,9 @@ const renderSidebar = (member: Member) =>
   )
 
 describe('ProfileSidebar — AB1 tidak pernah Pemandu maupun Instruktur', () => {
-  test('AB2 dengan sertifikasi menampilkan blok Perangkat Pengkaderan', () => {
+  test('AB2 dengan sertifikasi menampilkan blok Perangkat', () => {
     renderSidebar(buildMember({ status: 'ab2' }))
-    expect(screen.getByText('Perangkat Pengkaderan')).toBeInTheDocument()
+    expect(screen.getByText('Perangkat')).toBeInTheDocument()
   })
 
   test('member berstatus AB1 sejak awal: blok tidak pernah dirender', () => {
@@ -97,7 +98,7 @@ describe('ProfileSidebar — AB1 tidak pernah Pemandu maupun Instruktur', () => 
         isCertifiedInstructor: false
       })
     )
-    expect(screen.queryByText('Perangkat Pengkaderan')).not.toBeInTheDocument()
+    expect(screen.queryByText('Perangkat')).not.toBeInTheDocument()
     expect(
       container.querySelector('input[name="isCertifiedMentor"]')
     ).not.toBeInTheDocument()
@@ -110,12 +111,12 @@ describe('ProfileSidebar — AB1 tidak pernah Pemandu maupun Instruktur', () => 
     const user = userEvent.setup()
     const { container } = renderSidebar(buildMember({ status: 'ab2' }))
 
-    expect(screen.getByText('Perangkat Pengkaderan')).toBeInTheDocument()
+    expect(screen.getByText('Perangkat')).toBeInTheDocument()
 
     const ab1Radio = screen.getByRole('radio', { name: /AB1/ })
     await user.click(ab1Radio)
 
-    expect(screen.queryByText('Perangkat Pengkaderan')).not.toBeInTheDocument()
+    expect(screen.queryByText('Perangkat')).not.toBeInTheDocument()
     expect(
       container.querySelector('input[name="isCertifiedMentor"]')
     ).not.toBeInTheDocument()
@@ -128,11 +129,56 @@ describe('ProfileSidebar — AB1 tidak pernah Pemandu maupun Instruktur', () => 
     const user = userEvent.setup()
     renderSidebar(buildMember({ status: 'ab1' }))
 
-    expect(screen.queryByText('Perangkat Pengkaderan')).not.toBeInTheDocument()
+    expect(screen.queryByText('Perangkat')).not.toBeInTheDocument()
 
     const ab2Radio = screen.getByRole('radio', { name: /AB2/ })
     await user.click(ab2Radio)
 
-    expect(screen.getByText('Perangkat Pengkaderan')).toBeInTheDocument()
+    expect(screen.getByText('Perangkat')).toBeInTheDocument()
+  })
+})
+
+/**
+ * ADR 0027, Celah 1 — akibat di UI. Penegakan sesungguhnya berada di skema
+ * Server Action (`memberSelfEditSchema` vs `memberManagedSchema`); ini
+ * hanya memeriksa bahwa `profile-sidebar` tidak lagi menyodorkan kontrol
+ * yang memang tidak pernah lolos parse baginya.
+ */
+describe('ProfileSidebar — canEditManaged salah menyembunyikan kontrol terkelola', () => {
+  test('isEditing benar tapi canEditManaged salah: tidak ada radio status, tidak ada toggle', () => {
+    const { container } = renderSidebar(buildMember({ status: 'ab2' }), false)
+
+    expect(screen.queryByRole('radio', { name: /AB1/ })).not.toBeInTheDocument()
+    expect(
+      container.querySelector('input[name="status"]')
+    ).not.toBeInTheDocument()
+    expect(
+      container.querySelector('input[name="isSuspended"]')
+    ).not.toBeInTheDocument()
+    expect(
+      container.querySelector('input[name="isAlumn"]')
+    ).not.toBeInTheDocument()
+    expect(
+      container.querySelector('input[name="isNonActive"]')
+    ).not.toBeInTheDocument()
+    expect(
+      container.querySelector('input[name="isCertifiedMentor"]')
+    ).not.toBeInTheDocument()
+    expect(
+      container.querySelector('input[name="isCertifiedInstructor"]')
+    ).not.toBeInTheDocument()
+  })
+
+  test('isEditing benar tapi canEditManaged salah: tetap jatuh ke tampilan baca (kartu Perangkat, bukan kontrol)', () => {
+    renderSidebar(
+      buildMember({
+        status: 'ab2',
+        isCertifiedMentor: true,
+        isCertifiedInstructor: false
+      }),
+      false
+    )
+
+    expect(screen.getByText('Pemandu')).toBeInTheDocument()
   })
 })

@@ -4,7 +4,7 @@ import React from 'react'
 import { notFound, redirect } from 'next/navigation'
 import { readActiveSession } from '~/lib/auth/cookies'
 import { readAccessScope } from '~/lib/auth/access-scope'
-import { requireKekaderanAccess } from '~/lib/auth/kekaderan'
+import { requireKaderisasiAccess } from '~/lib/auth/kaderisasi'
 import {
   getCachedOrganization,
   getCachedOrganizations,
@@ -30,6 +30,7 @@ import {
   parseMembersSearchParams
 } from '../members-page-utils'
 import { BulkUploadDialog } from '../bulk-upload'
+import { MassCredentialReset } from '../mass-credential-reset'
 
 interface MembersPageContentProps {
   params: { slug?: string[] }
@@ -99,7 +100,7 @@ export const MembersPageContent = async ({
   // jatuh ke Struktur Akun sendiri, jadi tidak ada yang bisa bocor, dan
   // penolakan perannya tetap urusan AccessGuard di bawah.
   if (slug && slug.length > 0) {
-    const allowed = await requireKekaderanAccess(currentOrg.id)
+    const allowed = await requireKaderisasiAccess(currentOrg.id)
     if (!allowed) notFound()
   }
 
@@ -335,6 +336,11 @@ export const MembersPageContent = async ({
         {user.role === 'bpk' && currentOrg && (
           <div className='flex justify-end'>
             <BulkUploadDialog organizationId={currentOrg.id} />
+          </div>
+        )}
+        {(user.role === 'bpk' || user.role === 'root') && currentOrg && (
+          <div className='flex justify-end'>
+            <MassCredentialReset organizationId={currentOrg.id} />
           </div>
         )}
 
