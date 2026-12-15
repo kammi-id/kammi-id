@@ -7,6 +7,7 @@ import { RadioGroup, RadioGroupItem } from '~/components/shadcn/ui/radio-group'
 import { Field, FieldLabel } from '~/components/shadcn/ui/field'
 import { WarningTooltip } from '../warning-tooltip'
 import { useProfileEdit } from '../profile-edit-context'
+import { kaderJenjangLabel } from '~/lib/kader/jenjang'
 import {
   RiwayatDaurehSection,
   RiwayatKeinstrukturanSection
@@ -90,7 +91,8 @@ const Toggle = ({
 }
 
 export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
-  const { member, trainingHistory, isEditing } = useProfileEdit()
+  const { member, trainingHistory, isEditing, canEditManaged } =
+    useProfileEdit()
 
   const hasCertifications =
     member.isCertifiedMentor || member.isCertifiedInstructor
@@ -120,7 +122,14 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
     setMembershipStatus((prev) => (prev === key ? null : key))
   }
 
-  if (isEditing) {
+  // Celah 1, akibat di UI (ADR 0027) — kontrol Jenjang Kaderisasi, Keadaan
+  // Kader, dan sertifikasi Perangkat hanya muncul bagi Root/BPK. Seorang
+  // `member` yang sedang mengedit profilnya sendiri (`isEditing` benar tapi
+  // `canEditManaged` salah) jatuh ke tampilan baca di bawah — kolom yang
+  // memang bukan haknya tidak pernah tersaji sebagai kontrol yang bisa
+  // ditekan. Penegakan sesungguhnya ada di skema Server Action
+  // (`memberSelfEditSchema` vs `memberManagedSchema`); ini semata akibatnya.
+  if (isEditing && canEditManaged) {
     return (
       <aside className='flex flex-col gap-6'>
         <div>
@@ -148,16 +157,16 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
                   <div>
                     <p
                       className={cn(
-                        'font-geist-mono text-xs font-semibold uppercase',
+                        'text-sm font-semibold',
                         selectedStatus === val
                           ? 'text-primary'
                           : 'text-foreground'
                       )}
                     >
-                      {val.toUpperCase()}
-                    </p>
-                    <p className='text-muted-foreground text-xs'>
                       {statusLabel[val]}
+                    </p>
+                    <p className='text-muted-foreground font-geist-mono text-xs uppercase'>
+                      {kaderJenjangLabel(val)}
                     </p>
                   </div>
                   <RadioGroupItem
@@ -206,7 +215,7 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
         {selectedStatus !== 'ab1' && (
           <div>
             <h2 className='text-muted-foreground font-geist-mono mb-3 text-[11px] font-medium tracking-widest uppercase'>
-              Perangkat Pengkaderan
+              Perangkat
             </h2>
             <div className='divide-border/60 divide-y rounded-lg border px-3'>
               <Toggle
@@ -234,7 +243,7 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
     <aside className='flex flex-col gap-6'>
       <div>
         <h2 className='text-muted-foreground font-geist-mono mb-3 text-[11px] font-medium tracking-widest uppercase'>
-          Perangkat Pengkaderan
+          Perangkat
         </h2>
         {hasCertifications ? (
           <div className='flex flex-col gap-2'>
@@ -270,7 +279,7 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
         ) : (
           <div>
             <p className='text-muted-foreground text-sm'>
-              Belum ada perangkat pengkaderan.
+              Belum ada Perangkat.
             </p>
             <p className='text-muted-foreground/60 mt-1 text-xs'>
               Diperoleh setelah lulus DPMK atau TFI.

@@ -20,6 +20,7 @@ import {
 } from '~/app/(dashboard)/dashboard/kader/_components/add-form'
 import type { RegionItem } from '~/lib/api/region'
 import type { Member } from '~/db/query/member'
+import { toValidWaMeDigits } from '~/lib/validation/phone'
 import { useProfileEdit } from '../profile-edit-context'
 
 const InfoRow = ({
@@ -167,7 +168,10 @@ export const ProfileInfo = () => {
   const getRegionName = (options: RegionItem[], code: string) =>
     options.find((o) => o.code === code)?.name ?? ''
 
-  const cleanPhone = member.phone?.replace(/\D/g, '').replace(/^0/, '62')
+  // Baris lama yang backfill sengaja lewati (mis. prefiks dobel `0628…`)
+  // bukan E.164 sama sekali — `toValidWaMeDigits` memeriksa bentuk mentahnya
+  // dulu, jadi baris begitu tidak pernah jadi tautan wa.me yang salah bentuk.
+  const cleanPhone = toValidWaMeDigits(member.phone)
 
   const addressParts = [
     member.addressLine,
@@ -563,16 +567,18 @@ export const ProfileInfo = () => {
                 >
                   {member.phone}
                 </a>
-                <a
-                  href={`https://wa.me/${cleanPhone}`}
-                  target='_blank'
-                  rel='noopener noreferrer'
-                  aria-label='Hubungi via WhatsApp'
-                  className='flex items-center gap-1 [color:var(--status-pass-text)] transition-opacity hover:opacity-80'
-                >
-                  <HugeiconsIcon icon={WhatsappIcon} className='size-3.5' />
-                  <span className='text-xs'>WhatsApp</span>
-                </a>
+                {cleanPhone && (
+                  <a
+                    href={`https://wa.me/${cleanPhone}`}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                    aria-label='Hubungi via WhatsApp'
+                    className='flex items-center gap-1 [color:var(--status-pass-text)] transition-opacity hover:opacity-80'
+                  >
+                    <HugeiconsIcon icon={WhatsappIcon} className='size-3.5' />
+                    <span className='text-xs'>WhatsApp</span>
+                  </a>
+                )}
               </span>
             ) : (
               <Placeholder />

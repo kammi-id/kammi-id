@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeEach, mock } from 'bun:test'
 import { db } from '~/db/db'
 import { and, eq, sql } from 'drizzle-orm'
-import { trainingAttendants } from '~/db/schema/training.sql'
+import {
+  trainingAttendants,
+  trainingInstructors,
+  training as trainingTable
+} from '~/db/schema/training.sql'
 import { createOrganization } from '~/db/query/organization'
 import { createMember } from '~/db/query/member'
 import { trainingQuery } from '~/db/query/training'
@@ -19,10 +23,13 @@ mock.module('next/cache', () => ({
 
 const {
   addAttendantAction,
+  addInstructorAction,
+  removeInstructorAction,
   updateAttendantStatusAction,
   removeAttendantAction,
   searchTrainingAttendantsAction,
-  searchTrainingInstructorsAction
+  searchTrainingInstructorsAction,
+  updateTrainingAction
 } = await import('./action')
 
 const toFormData = (fields: Record<string, string>): FormData => {
@@ -46,6 +53,7 @@ const daysFromNow = (days: number): string => {
 describe('training-detail-view actions', () => {
   let pkItbId: string
   let pkOtherId: string
+  let pdBandungId: string
 
   beforeEach(async () => {
     await db.execute(
@@ -90,6 +98,16 @@ describe('training-detail-view actions', () => {
       isNonActive: false
     })
     pkOtherId = pkOther.id
+
+    const [pdBandung] = await createOrganization({
+      name: 'PD Bandung',
+      slug: 'pd-bandung',
+      code: 'PD-01',
+      type: 'pd',
+      parentId: pwJabar.id,
+      isNonActive: false
+    })
+    pdBandungId = pdBandung.id
   })
 
   const createTraining = async (
@@ -197,6 +215,98 @@ describe('training-detail-view actions', () => {
       )
 
       expect(result.success).toBe(true)
+    })
+  })
+
+  // ADR 0025: menyunting jenis Daurah tunduk pada matriks Jenjang × jenis
+  // penyelenggara, sama seperti pembuatannya (tiket 01). `organizationId`
+  // sendiri tidak bisa diubah lewat `UpdateTrainingSchema`, jadi Cakupan-nya
+  // sudah dijaga `assertCanManage` di aksi-aksi lain pada Daurah yang sama —
+  // yang diuji di sini murni matriksnya.
+  describe('updateTrainingAction (matriks Jenjang × jenis)', () => {
+    it('rejects changing type to one outside the organizer Jenjang matrix', async () => {
+      const training = await createTraining(pkItbId, {
+        startDate: daysFromNow(5),
+        endDate: daysFromNow(7),
+        type: 'dm1'
+      })
+
+      const result = await updateTrainingAction(
+        undefined,
+        toFormData({ id: training.id, type: 'dm2' })
+      )
+
+      expect(result.success).toBe(false)
+      expect(result.message).toBe(
+        'Jenis Daurah ini tidak sesuai Jenjang penyelenggara.'
+      )
+      expect(result.errors?.type).toEqual([
+        'Jenis Daurah ini tidak sesuai Jenjang penyelenggara.'
+      ])
+
+      const [unchanged] = await db
+        .select({ type: trainingTable.type })
+        .from(trainingTable)
+        .where(eq(trainingTable.id, training.id))
+      expect(unchanged.type).toBe('dm1')
+    })
+
+    it('rejects changing type to DM3 for a PD organizer', async () => {
+      const training = await createTraining(pdBandungId, {
+        startDate: daysFromNow(5),
+        endDate: daysFromNow(7),
+        type: 'dm2'
+      })
+
+      const result = await updateTrainingAction(
+        undefined,
+        toFormData({ id: training.id, type: 'dm3' })
+      )
+
+      expect(result.success).toBe(false)
+      expect(result.message).toBe(
+        'Jenis Daurah ini tidak sesuai Jenjang penyelenggara.'
+      )
+    })
+
+    it('allows changing type to one the matrix permits for the organizer', async () => {
+      const training = await createTraining(pkItbId, {
+        startDate: daysFromNow(5),
+        endDate: daysFromNow(7),
+        type: 'dm1'
+      })
+
+      const result = await updateTrainingAction(
+        undefined,
+        toFormData({ id: training.id, type: 'other' })
+      )
+
+      expect(result.success).toBe(true)
+    })
+
+    // Daurah lama boleh sudah melanggar matriks ini — dicatat sebelum ADR
+    // 0025 ada, atau (di tes ini) dibuat lewat `trainingQuery.create` yang
+    // tidak lewat gate manapun. Menyunting field lain tanpa menyentuh `type`
+    // tidak boleh terhalang oleh pelanggaran lama itu.
+    it('does not block editing an old training that already violates the matrix, when type is unchanged', async () => {
+      const violating = await createTraining(pkItbId, {
+        startDate: daysFromNow(5),
+        endDate: daysFromNow(7),
+        type: 'dm3' // PK tidak boleh DM3 — dicatat di luar jalur createTrainingAction
+      })
+
+      const result = await updateTrainingAction(
+        undefined,
+        toFormData({ id: violating.id, name: 'DM3 Test (diperbarui)' })
+      )
+
+      expect(result.success).toBe(true)
+
+      const sameTypeResult = await updateTrainingAction(
+        undefined,
+        toFormData({ id: violating.id, type: 'dm3' })
+      )
+      expect(sameTypeResult.success).toBe(true)
     })
   })
 
@@ -725,6 +835,158 @@ describe('training-detail-view actions', () => {
 
       expect(result.success).toBe(true)
       expect(result.data.map((m) => m.id)).not.toContain(uncertified.id)
+    })
+  })
+
+  // Tiket 03: satu Daurah, satu Master of Training. `createTrainingAction`
+  // sudah diuji lewat jalur pembuatan (add-training-modal/action.test.ts);
+  // yang tersisa di sini adalah jalur kedua — menambah Instruktur ke Daurah
+  // yang SUDAH ada, tempat sebuah Daurah bisa sudah punya MoT.
+  describe('addInstructorAction (Master of Training tunggal)', () => {
+    const readInstructorRole = async (trainingId: string, memberId: string) => {
+      const [row] = await db
+        .select({ role: trainingInstructors.role })
+        .from(trainingInstructors)
+        .where(
+          and(
+            eq(trainingInstructors.trainingId, trainingId),
+            eq(trainingInstructors.memberId, memberId)
+          )
+        )
+      return row?.role ?? null
+    }
+
+    it('appoints the first Master of Training for a Daurah', async () => {
+      mockSession = {
+        user: { id: 'u1', role: 'bpk', connectedOrganizationId: pkItbId }
+      }
+      const training = await createTraining(pkItbId, {
+        startDate: daysFromNow(5),
+        endDate: daysFromNow(7)
+      })
+      const candidate = await createTestInstructor(pkItbId, {
+        registerNumber: 'PK01-0010'
+      })
+
+      const result = await addInstructorAction(
+        undefined,
+        toFormData({
+          trainingId: training.id,
+          memberId: candidate.id,
+          role: 'master'
+        })
+      )
+
+      expect(result.success).toBe(true)
+      expect(await readInstructorRole(training.id, candidate.id)).toBe('master')
+    })
+
+    // Inti tiket 03: pilihan MoT kedua ditolak, bukan menggantikan yang
+    // pertama — dan pesannya menyebut siapa yang sedang menjabat, supaya
+    // operator tahu siapa yang harus dilepas lebih dulu.
+    it('rejects a second Master of Training and names the sitting one', async () => {
+      mockSession = {
+        user: { id: 'u1', role: 'bpk', connectedOrganizationId: pkItbId }
+      }
+      const training = await createTraining(pkItbId, {
+        startDate: daysFromNow(5),
+        endDate: daysFromNow(7)
+      })
+      const sittingMaster = await createTestInstructor(pkItbId, {
+        registerNumber: 'PK01-0011'
+      })
+      await trainingQuery.addInstructor(training.id, sittingMaster.id, 'master')
+
+      const challenger = await createTestInstructor(pkItbId, {
+        registerNumber: 'PK01-0012'
+      })
+
+      const result = await addInstructorAction(
+        undefined,
+        toFormData({
+          trainingId: training.id,
+          memberId: challenger.id,
+          role: 'master'
+        })
+      )
+
+      expect(result.success).toBe(false)
+      expect(result.message).toContain(sittingMaster.name)
+      expect(await readInstructorRole(training.id, challenger.id)).toBeNull()
+      // Yang lama tetap menjabat — bukan diam-diam tergantikan.
+      expect(await readInstructorRole(training.id, sittingMaster.id)).toBe(
+        'master'
+      )
+    })
+
+    // Peran lain tetap boleh diisi lebih dari satu orang — hanya `master`
+    // yang dibatasi tunggal.
+    it('still allows a second person in a non-master role', async () => {
+      mockSession = {
+        user: { id: 'u1', role: 'bpk', connectedOrganizationId: pkItbId }
+      }
+      const training = await createTraining(pkItbId, {
+        startDate: daysFromNow(5),
+        endDate: daysFromNow(7)
+      })
+      const first = await createTestInstructor(pkItbId, {
+        registerNumber: 'PK01-0013'
+      })
+      await trainingQuery.addInstructor(training.id, first.id, 'lecturer')
+
+      const second = await createTestInstructor(pkItbId, {
+        registerNumber: 'PK01-0014'
+      })
+
+      const result = await addInstructorAction(
+        undefined,
+        toFormData({
+          trainingId: training.id,
+          memberId: second.id,
+          role: 'lecturer'
+        })
+      )
+
+      expect(result.success).toBe(true)
+      expect(await readInstructorRole(training.id, second.id)).toBe('lecturer')
+    })
+
+    // Melepas MoT lalu menunjuk yang baru tetap berhasil — penggantian
+    // tetap mungkin, cuma tidak diam-diam.
+    it('allows appointing a new Master of Training after removing the old one', async () => {
+      mockSession = {
+        user: { id: 'u1', role: 'bpk', connectedOrganizationId: pkItbId }
+      }
+      const training = await createTraining(pkItbId, {
+        startDate: daysFromNow(5),
+        endDate: daysFromNow(7)
+      })
+      const oldMaster = await createTestInstructor(pkItbId, {
+        registerNumber: 'PK01-0015'
+      })
+      await trainingQuery.addInstructor(training.id, oldMaster.id, 'master')
+
+      const removeResult = await removeInstructorAction(
+        training.id,
+        oldMaster.id
+      )
+      expect(removeResult.success).toBe(true)
+
+      const newMaster = await createTestInstructor(pkItbId, {
+        registerNumber: 'PK01-0016'
+      })
+
+      const addResult = await addInstructorAction(
+        undefined,
+        toFormData({
+          trainingId: training.id,
+          memberId: newMaster.id,
+          role: 'master'
+        })
+      )
+
+      expect(addResult.success).toBe(true)
+      expect(await readInstructorRole(training.id, newMaster.id)).toBe('master')
     })
   })
 })

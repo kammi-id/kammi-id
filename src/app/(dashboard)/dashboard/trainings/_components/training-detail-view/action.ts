@@ -19,8 +19,11 @@ import {
   masaPenetapanKelulusan,
   type AlasanTertutup
 } from '~/lib/daurah/masa-penetapan-kelulusan'
-import { isOrgInScope } from '~/db/query/organization'
+import { isOrgInScope, readOrganization } from '~/db/query/organization'
+import { isJenisDaurahDiizinkan } from '~/lib/daurah/matriks-jenis-daurah'
+import { isMasterConflict } from '~/lib/daurah/master-conflict'
 import { getLogger, redact } from '~/lib/logger'
+import { phoneFormField } from '~/lib/validation/phone'
 
 const logger = getLogger(['app', 'action', 'training'])
 
@@ -138,6 +141,19 @@ const AttendantStatusSchema = MemberAssignmentSchema.extend({
   isPassing: z.union([z.boolean(), z.string().transform((v) => v === 'true')])
 })
 
+/**
+ * Tiket 03: satu Daurah, satu Master of Training. Penggantian diam-diam
+ * bukan pilihannya — operator harus tahu siapa yang sedang menjabat supaya
+ * ia bisa `removeInstructorAction`-kan yang lama sebelum menunjuk yang baru
+ * (spec tiket). `memberName` bisa hilang kalau baris Kader-nya sendiri
+ * sudah tak ada; itu tidak menggagalkan penolakan, cuma melunakkan
+ * pesannya.
+ */
+const masterOccupiedMessage = (memberName: string | null): string =>
+  `Master of Training untuk daurah ini sudah dijabat oleh ${
+    memberName ?? 'instruktur lain'
+  }. Lepas MoT tersebut terlebih dahulu sebelum menunjuk yang baru.`
+
 type ActionResponse<T = any> = {
   success: boolean
   message: string
@@ -164,6 +180,46 @@ export const updateTrainingAction = async (
     }
 
     const data = validated.data
+
+    // ADR 0025: menyunting jenis Daurah tunduk pada matriks Jenjang ×
+    // jenis, sama seperti pembuatannya. `organizationId` sendiri tidak bisa
+    // diubah lewat skema ini, jadi Cakupan-nya sudah dijaga `assertCanManage`
+    // di setiap aksi lain pada Daurah yang sama — yang belum dijaga adalah
+    // pindah jenis ke luar matriks.
+    //
+    // Daurah lama yang sudah melanggar matriks (dicatat sebelum aturan ini
+    // ada) tetap boleh disunting selama jenisnya tidak ikut diubah — baris
+    // ini hanya berjalan saat `type` benar-benar berbeda dari yang tersimpan.
+    if (data.type) {
+      const [existing] = await db
+        .select({
+          type: trainingTable.type,
+          organizationId: trainingTable.organizationId
+        })
+        .from(trainingTable)
+        .where(eq(trainingTable.id, data.id))
+        .limit(1)
+
+      if (!existing)
+        return { success: false, message: 'Daurah tidak ditemukan.' }
+
+      if (data.type !== existing.type) {
+        const [organization] = await readOrganization({
+          id: [existing.organizationId]
+        })
+        if (
+          !organization ||
+          !isJenisDaurahDiizinkan(organization.type, data.type)
+        ) {
+          const message = 'Jenis Daurah ini tidak sesuai Jenjang penyelenggara.'
+          return {
+            success: false,
+            message,
+            errors: { type: [message] }
+          }
+        }
+      }
+    }
 
     if (
       data.startDate &&
@@ -408,8 +464,10 @@ export const addInstructorAction = async (
   prevState: any,
   formData: FormData
 ): Promise<ActionResponse> => {
+  let rawData: Record<string, FormDataEntryValue> | undefined
+
   try {
-    const rawData = Object.fromEntries(formData.entries())
+    rawData = Object.fromEntries(formData.entries())
     const validated = InstructorAssignmentSchema.safeParse(rawData)
 
     if (!validated.success) {
@@ -435,11 +493,42 @@ export const addInstructorAction = async (
       return { success: false, message: 'Member not found' }
     }
 
+    // Tiket 03: MoT kedua ditolak, bukan menggantikan yang pertama. Dicek
+    // di sini — sebelum insert — supaya jalur normal (bukan balapan) dapat
+    // pesan yang menyebut siapa yang sedang menjabat, bukan cuma "gagal"
+    // generik dari `catch` di bawah.
+    if (role === 'master') {
+      const existingMaster =
+        await trainingQuery.readMasterInstructor(trainingId)
+      if (existingMaster && existingMaster.memberId !== memberId) {
+        return {
+          success: false,
+          message: masterOccupiedMessage(existingMaster.memberName)
+        }
+      }
+    }
+
     const data = await trainingQuery.addInstructor(trainingId, memberId, role)
     updateTag('dauroh')
     revalidatePath('/dashboard/trainings')
     return { success: true, message: 'Instructor added successfully', data }
   } catch (error) {
+    // Selubung balapan: dua permintaan lolos pengecekan di atas bersamaan,
+    // dan indeks unik parsial (`training_instructors_master_unique`) yang
+    // akhirnya menolak salah satunya. Dibaca ulang supaya pesannya tetap
+    // menyebut nama, bukan cuma pesan generik di bawahnya.
+    if (isMasterConflict(error)) {
+      const trainingId =
+        typeof rawData?.trainingId === 'string' ? rawData.trainingId : ''
+      const existingMaster = trainingId
+        ? await trainingQuery.readMasterInstructor(trainingId)
+        : null
+      return {
+        success: false,
+        message: masterOccupiedMessage(existingMaster?.memberName ?? null)
+      }
+    }
+
     return {
       success: false,
       message: 'An unexpected error occurred while adding instructor'
@@ -528,7 +617,7 @@ const DM1MemberSchema = z.object({
   gender: z.enum(['ikhwan', 'akhwat']),
   yearOfEntry: z.coerce.number().min(1998).max(new Date().getFullYear()),
   organizationId: z.string().uuid(),
-  phone: z.string().optional().nullable(),
+  phone: phoneFormField,
   addressProvince: z.string().optional().nullable(),
   addressCity: z.string().optional().nullable(),
   addressDistrict: z.string().optional().nullable(),
