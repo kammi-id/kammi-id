@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useRef, useState, useEffect, useTransition } from 'react'
+import { createImagePreview } from '~/lib/api/image-preview'
 import { toast } from 'sonner'
 import { cn } from '~/lib/shadcn/utils'
 import { uploadImageAction, getSignedUrlAction } from '~/lib/actions/storage'
@@ -70,7 +71,12 @@ export const ProfileAvatar = ({
     }
 
     const previousPreview = preview
-    const localUrl = URL.createObjectURL(file)
+    const localUrl = createImagePreview(file)
+    if (!localUrl) {
+      toast.error('Format gambar tidak didukung.')
+      e.target.value = ''
+      return
+    }
     setPreview(localUrl)
 
     startUpload(async () => {

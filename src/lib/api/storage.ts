@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, unlink } from 'node:fs/promises'
-import { dirname, resolve, sep } from 'node:path'
+import { mkdir, realpath, unlink } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import sharp from 'sharp'
 import { getLogger } from '~/lib/logger'
 
@@ -28,10 +28,10 @@ const uploadsRoot = () => resolve(process.env.UPLOADS_DIR || './.uploads')
  * `uploads/../kembali.jpg` sah, `../rahasia.txt` dan `/etc/passwd` tidak.
  */
 const resolveKey = (key: string): string | null => {
-  if (!key || key.includes('\0')) return null
+  if (!key || isAbsolute(key) || key.includes('\0')) return null
   const root = uploadsRoot()
   const path = resolve(root, key)
-  if (path !== root && !path.startsWith(root + sep)) return null
+  if (!path.startsWith(root + sep)) return null
   return path
 }
 
@@ -190,7 +190,12 @@ export const storage = {
   async deleteFile(key: string): Promise<void> {
     const path = requireKey(key)
     try {
-      await unlink(path)
+      const root = await realpath(uploadsRoot())
+      const parent = await realpath(dirname(path))
+      const target = resolve(parent, basename(path))
+      if (!target.startsWith(root + sep))
+        throw new Error('Kunci berkas tidak sah.')
+      await unlink(target)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
       logger.error('Gagal menghapus berkas dari volume: {error}', {

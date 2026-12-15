@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useRef, useState, useEffect } from 'react'
+import { createImagePreview } from '~/lib/api/image-preview'
 import { toast } from 'sonner'
 import { Input } from '~/components/shadcn/ui/input'
 import {
@@ -75,7 +76,12 @@ const ImageUpload = ({
     }
 
     // 1. Local Preview immediately
-    const localPreview = URL.createObjectURL(file)
+    const localPreview = createImagePreview(file)
+    if (!localPreview) {
+      toast.error('Format gambar tidak didukung.')
+      e.target.value = ''
+      return
+    }
     setPreview(localPreview)
     setIsUploading(true)
 

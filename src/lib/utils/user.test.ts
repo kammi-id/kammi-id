@@ -18,7 +18,8 @@ describe('User Utils', () => {
         [
           process.execPath,
           '-e',
-          `Math.random = () => { throw new Error('Math.random must not generate passwords') }; import { generatePassword } from ${JSON.stringify(join(process.cwd(), 'src/lib/utils/user.ts'))}; process.stdout.write(generatePassword())`
+          `Math.random = () => { throw new Error('Math.random must not generate passwords') }; const { generatePassword } = await import(process.argv[1]); process.stdout.write(generatePassword())`,
+          join(process.cwd(), 'src/lib/utils/user.ts')
         ],
         { cwd }
       )
