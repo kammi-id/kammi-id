@@ -1,9 +1,14 @@
 'use server'
 
 import { storage } from '~/lib/api/storage'
+import { MAX_UPLOAD_BYTES } from '~/lib/api/upload-constraints'
 import { getLogger } from '~/lib/logger'
 
 const logger = getLogger(['app', 'storage'])
+
+// Klien memeriksa batas ini juga (lihat `upload-constraints.ts`), tapi
+// `bodySizeLimit` tetap 50mb — jadi ini yang mengikat, pemeriksaan di klien
+// sekadar kenyamanan.
 
 /**
  * Uploads an image to storage.
@@ -17,6 +22,12 @@ export const uploadImageAction = async (formData: FormData) => {
 
   if (!file) {
     throw new Error('File is required.')
+  }
+
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error(
+      `Ukuran file ${(file.size / 1024 / 1024).toFixed(1)}MB melebihi batas 5MB.`
+    )
   }
 
   if (existingPath) {

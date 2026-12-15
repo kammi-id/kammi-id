@@ -6,10 +6,12 @@ import { toast } from 'sonner'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Loading03Icon } from '@hugeicons/core-free-icons'
 import { Input } from '~/components/shadcn/ui/input'
+import { Textarea } from '~/components/shadcn/ui/textarea'
 import {
   Field,
   FieldGroup,
   FieldLabel,
+  FieldDescription,
   FieldError
 } from '~/components/shadcn/ui/field'
 import { Button } from '~/components/shadcn/ui/button'
@@ -20,19 +22,28 @@ import {
   SelectTrigger,
   SelectValue
 } from '~/components/shadcn/ui/select'
-import { ImageUpload } from '~/components/image-upload'
 import { TagInput } from '../tag-input'
+import {
+  CategoryCombobox,
+  type CategoryComboboxOption
+} from '../category-combobox'
+import { GalleryUpload } from '../gallery-upload'
 import { ArticleBodyEditor } from '../article-body-editor'
 import type { ArticleBodyJSON } from '../article-body-editor'
 import {
   ARTICLE_STATUS_LABELS,
-  ARTICLE_TYPE_LABELS,
   type ArticleType,
   type ArticleStatus
 } from '../_constants'
+import { TypeChoiceCards } from './type-choice-cards'
+import { articlePernahTerbit, slugify } from './utils'
 import { createArticleAction, updateArticleAction } from './action'
+import {
+  publishedAtToWibWallClock,
+  wibWallClockToPublishedAt
+} from '~/lib/publikasi/tanggal-terbit'
 
-export type ArticleFormCategory = { id: string; name: string }
+export type ArticleFormCategory = CategoryComboboxOption
 
 export type ArticleFormInitial = {
   id: string
@@ -41,6 +52,8 @@ export type ArticleFormInitial = {
   slug: string
   body: ArticleBodyJSON
   featuredImage?: string | null
+  galleryImages: string[]
+  penulis?: string | null
   status: ArticleStatus
   tags: string[]
   categoryId?: string | null
@@ -54,23 +67,23 @@ interface ArticleFormProps {
   initial?: ArticleFormInitial
 }
 
-const NO_CATEGORY = '__none__'
-
-// Convert an ISO string into the value shape a datetime-local input expects
-// ("YYYY-MM-DDTHH:mm"), using the local timezone.
+// Convert a stored `publishedAt` ISO string into the value shape a
+// datetime-local input expects ("YYYY-MM-DDTHH:mm") — as Asia/Jakarta wall
+// clock, via the ADR 0014 centralized helper. NOT the browser's local
+// timezone: this form is filled by a Humas who means "jam 6 pagi WIB" no
+// matter what timezone their OS happens to be set to, and `getFullYear()`/
+// `getHours()` (local getters) would silently reinterpret the stored WIB
+// digits through whatever timezone the browser runs in.
 const toDatetimeLocal = (iso?: string | null): string => {
   if (!iso) return ''
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
-    date.getDate()
-  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return publishedAtToWibWallClock(date)
 }
 
 export const ArticleForm = ({
   organizationId,
-  categories,
+  categories: initialCategories,
   tagSuggestions,
   initial
 }: ArticleFormProps) => {
@@ -81,14 +94,27 @@ export const ArticleForm = ({
   const [type, setType] = useState<ArticleType>(initial?.type ?? 'page')
   const [title, setTitle] = useState(initial?.title ?? '')
   const [slug, setSlug] = useState(initial?.slug ?? '')
+  // Artikel yang sudah ada (`initial` terisi) dianggap "touched" — persis
+  // konvensi `article-category-manager`'s `openEdit` — supaya menyunting
+  // Judul draft lama tidak diam-diam menimpa Permalink yang sudah pernah
+  // diketik manusia. Artikel baru mulai `false`: autogenerate aktif sejak
+  // ketukan pertama.
+  const [slugTouched, setSlugTouched] = useState(Boolean(initial))
+  const [slugManuallyUnlocked, setSlugManuallyUnlocked] = useState(false)
   const [publishedAt, setPublishedAt] = useState(
     toDatetimeLocal(initial?.publishedAt)
   )
   const [featuredImage, setFeaturedImage] = useState(
     initial?.featuredImage ?? ''
   )
-  const [categoryId, setCategoryId] = useState(
-    initial?.categoryId ?? NO_CATEGORY
+  const [galleryImages, setGalleryImages] = useState<string[]>(
+    initial?.galleryImages ?? []
+  )
+  const [penulis, setPenulis] = useState(initial?.penulis ?? '')
+  const [categories, setCategories] =
+    useState<ArticleFormCategory[]>(initialCategories)
+  const [categoryId, setCategoryId] = useState<string | null>(
+    initial?.categoryId ?? null
   )
   const [tags, setTags] = useState<string[]>(initial?.tags ?? [])
   const [body, setBody] = useState<ArticleBodyJSON>(
@@ -98,15 +124,51 @@ export const ArticleForm = ({
     initial?.status ?? 'draft'
   )
 
+  // Sengaja dibaca dari `initial` (keadaan TERSIMPAN), bukan dari `type`
+  // state yang sedang disunting — riwayat "pernah Terbit" milik baris di
+  // basis data, tidak berubah hanya karena Tipe sedang diutak-atik di form
+  // sebelum disimpan.
+  const wasPernahTerbit = initial
+    ? articlePernahTerbit({
+        type: initial.type,
+        status: initial.status,
+        publishedAt: initial.publishedAt ? new Date(initial.publishedAt) : null
+      })
+    : false
+  const slugFrozen = wasPernahTerbit && !slugManuallyUnlocked
+
   const fieldErrors = (name: string) =>
     errors[name]?.map((message) => ({ message }))
+
+  const handleTitleChange = (value: string) => {
+    setTitle(value)
+    if (!slugFrozen && !slugTouched) setSlug(slugify(value))
+  }
+
+  const handleSlugChange = (value: string) => {
+    setSlugTouched(true)
+    setSlug(value)
+  }
+
+  const unlockSlug = () => {
+    setSlugManuallyUnlocked(true)
+    setSlugTouched(true)
+  }
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setErrors({})
 
+    // `publishedAt` di sini adalah nilai mentah `<input type="datetime-local">`
+    // — jam dinding WIB tanpa info zona sama sekali, BUKAN waktu lokal
+    // browser. `wibWallClockToPublishedAt` menaruh digitnya langsung ke slot
+    // UTC (bukan mengonversi lewat zona waktu proses), meniru cara driver
+    // basis data membaca `published_at` (ADR 0014, `tanggal-terbit.ts`) —
+    // itulah bug yang persis diperingatkan ADR itu: `new Date(publishedAt)`
+    // lama membaca string tanpa-zona sebagai waktu lokal, menggeser jam
+    // terbit sebesar offset WIB.
     const isoPublishedAt = publishedAt
-      ? new Date(publishedAt).toISOString()
+      ? (wibWallClockToPublishedAt(publishedAt)?.toISOString() ?? undefined)
       : undefined
 
     const payload = {
@@ -116,9 +178,11 @@ export const ArticleForm = ({
       slug,
       body,
       featuredImage: featuredImage || undefined,
+      galleryImages,
+      penulis: penulis || undefined,
       status,
       tags,
-      categoryId: categoryId === NO_CATEGORY ? undefined : categoryId,
+      categoryId: categoryId ?? undefined,
       publishedAt: type === 'blog' ? isoPublishedAt : undefined
     }
 
@@ -138,44 +202,35 @@ export const ArticleForm = ({
   }
 
   return (
-    <form onSubmit={handleSubmit} className='space-y-6'>
-      <FieldGroup>
-        <Field>
-          <FieldLabel htmlFor='article-type'>Tipe</FieldLabel>
-          <Select
-            value={type}
-            onValueChange={(val) => setType((val as ArticleType) ?? 'page')}
-          >
-            <SelectTrigger id='article-type' className='w-48'>
-              <SelectValue placeholder='Pilih tipe' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='page'>{ARTICLE_TYPE_LABELS.page}</SelectItem>
-              <SelectItem value='blog'>{ARTICLE_TYPE_LABELS.blog}</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-
-        <Field data-invalid={Boolean(fieldErrors('title')) || undefined}>
-          <FieldLabel htmlFor='article-title'>Judul</FieldLabel>
-          <Input
-            id='article-title'
+    <form
+      onSubmit={handleSubmit}
+      className='grid grid-cols-1 items-start gap-6 lg:grid-cols-3'
+    >
+      <div className='flex min-w-0 flex-col gap-4 lg:col-span-2'>
+        <div>
+          <Textarea
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => handleTitleChange(e.target.value)}
+            placeholder='Judul artikel'
+            aria-label='Judul'
             aria-invalid={Boolean(fieldErrors('title')) || undefined}
+            rows={1}
+            className='font-heading text-foreground placeholder:text-muted-foreground/50 h-auto min-h-0 w-full min-w-0 resize-none rounded-none border-none bg-transparent p-0 text-3xl font-bold tracking-tight shadow-none outline-none focus-visible:ring-0 sm:text-4xl md:text-4xl'
           />
           <FieldError errors={fieldErrors('title')} />
-        </Field>
+        </div>
 
-        <Field data-invalid={Boolean(fieldErrors('slug')) || undefined}>
-          <FieldLabel htmlFor='article-slug'>Permalink</FieldLabel>
-          <Input
-            id='article-slug'
-            value={slug}
-            onChange={(e) => setSlug(e.target.value)}
-            aria-invalid={Boolean(fieldErrors('slug')) || undefined}
+        <ArticleBodyEditor value={body} onChange={setBody} className='flex-1' />
+      </div>
+
+      <FieldGroup className='lg:sticky lg:top-6'>
+        <Field>
+          <FieldLabel>Tipe</FieldLabel>
+          <TypeChoiceCards
+            name='article-type'
+            value={type}
+            onChange={setType}
           />
-          <FieldError errors={fieldErrors('slug')} />
         </Field>
 
         {type === 'blog' && (
@@ -191,40 +246,69 @@ export const ArticleForm = ({
               value={publishedAt}
               onChange={(e) => setPublishedAt(e.target.value)}
               aria-invalid={Boolean(fieldErrors('publishedAt')) || undefined}
-              className='w-64'
             />
             <FieldError errors={fieldErrors('publishedAt')} />
           </Field>
         )}
 
-        <Field>
-          <FieldLabel>Gambar Utama</FieldLabel>
-          <ImageUpload
-            value={featuredImage}
-            onChange={setFeaturedImage}
-            folder='articles'
-            variant='background'
+        {type === 'blog' && (
+          <Field data-invalid={Boolean(fieldErrors('penulis')) || undefined}>
+            <FieldLabel htmlFor='article-penulis'>Penulis</FieldLabel>
+            <Input
+              id='article-penulis'
+              value={penulis}
+              onChange={(e) => setPenulis(e.target.value)}
+              placeholder='Nama penulis (opsional)'
+              aria-invalid={Boolean(fieldErrors('penulis')) || undefined}
+            />
+            <FieldError errors={fieldErrors('penulis')} />
+          </Field>
+        )}
+
+        <Field data-invalid={Boolean(fieldErrors('slug')) || undefined}>
+          <FieldLabel htmlFor='article-slug'>Permalink</FieldLabel>
+          <Input
+            id='article-slug'
+            value={slug}
+            onChange={(e) => handleSlugChange(e.target.value)}
+            disabled={slugFrozen}
+            aria-invalid={Boolean(fieldErrors('slug')) || undefined}
           />
+          {slugFrozen ? (
+            <>
+              <FieldDescription>
+                Artikel ini sudah pernah Terbit — Permalink beku (ADR 0014).
+              </FieldDescription>
+              <Button
+                type='button'
+                variant='ghost'
+                size='sm'
+                onClick={unlockSlug}
+                className='h-auto w-fit px-0 text-xs underline-offset-2 hover:underline'
+              >
+                Ubah Permalink secara manual
+              </Button>
+            </>
+          ) : (
+            <FieldDescription>
+              Otomatis mengikuti Judul sampai artikel ini pertama kali Terbit.
+            </FieldDescription>
+          )}
+          <FieldError errors={fieldErrors('slug')} />
         </Field>
 
         <Field>
           <FieldLabel htmlFor='article-category'>Kategori</FieldLabel>
-          <Select
+          <CategoryCombobox
+            id='article-category'
+            organizationId={organizationId}
+            categories={categories}
             value={categoryId}
-            onValueChange={(val) => setCategoryId(val ?? NO_CATEGORY)}
-          >
-            <SelectTrigger id='article-category' className='w-64'>
-              <SelectValue placeholder='Pilih kategori' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NO_CATEGORY}>Tanpa Kategori</SelectItem>
-              {categories.map((category) => (
-                <SelectItem key={category.id} value={category.id}>
-                  {category.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            onChange={setCategoryId}
+            onCategoryCreated={(created) =>
+              setCategories((prev) => [...prev, created])
+            }
+          />
         </Field>
 
         <Field>
@@ -238,11 +322,6 @@ export const ArticleForm = ({
         </Field>
 
         <Field>
-          <FieldLabel>Konten</FieldLabel>
-          <ArticleBodyEditor value={body} onChange={setBody} />
-        </Field>
-
-        <Field>
           <FieldLabel htmlFor='article-status'>Status</FieldLabel>
           <Select
             value={status}
@@ -250,7 +329,7 @@ export const ArticleForm = ({
               setStatus((val as ArticleStatus) ?? 'draft')
             }
           >
-            <SelectTrigger id='article-status' className='w-48'>
+            <SelectTrigger id='article-status' className='w-full'>
               <SelectValue placeholder='Pilih status' />
             </SelectTrigger>
             <SelectContent>
@@ -266,31 +345,48 @@ export const ArticleForm = ({
             </SelectContent>
           </Select>
         </Field>
-      </FieldGroup>
 
-      <div className='flex gap-2'>
-        <Button type='submit' disabled={isPending}>
-          {isPending && (
-            <HugeiconsIcon
-              icon={Loading03Icon}
-              className='size-4 animate-spin'
-            />
-          )}
-          {isPending
-            ? 'Menyimpan...'
-            : initial
-              ? 'Simpan Perubahan'
-              : 'Buat Artikel'}
-        </Button>
-        <Button
-          type='button'
-          variant='outline'
-          onClick={() => router.push('/dashboard/articles')}
-          disabled={isPending}
+        <Field
+          data-invalid={Boolean(fieldErrors('featuredImage')) || undefined}
         >
-          Batal
-        </Button>
-      </div>
+          <FieldLabel>
+            Gambar{type === 'blog' ? ' — Utama wajib' : ' (opsional)'}
+          </FieldLabel>
+          <GalleryUpload
+            value={{ featuredImage, galleryImages }}
+            onChange={(next) => {
+              setFeaturedImage(next.featuredImage)
+              setGalleryImages(next.galleryImages)
+            }}
+            folder='articles'
+          />
+          <FieldError errors={fieldErrors('featuredImage')} />
+        </Field>
+
+        <div className='flex gap-2 pt-2'>
+          <Button type='submit' disabled={isPending}>
+            {isPending && (
+              <HugeiconsIcon
+                icon={Loading03Icon}
+                className='size-4 animate-spin'
+              />
+            )}
+            {isPending
+              ? 'Menyimpan...'
+              : initial
+                ? 'Simpan Perubahan'
+                : 'Buat Artikel'}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => router.push('/dashboard/articles')}
+            disabled={isPending}
+          >
+            Batal
+          </Button>
+        </div>
+      </FieldGroup>
     </form>
   )
 }

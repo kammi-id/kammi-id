@@ -1,5 +1,6 @@
 import { db } from '../db'
 import { member } from '../schema/member.sql'
+import { memberMutation } from '../schema/member-mutation.sql'
 import { withMemberCTE, type Member } from './cte/member'
 export { withMemberCTE, type Member }
 import {
@@ -10,6 +11,8 @@ import {
   sql,
   desc,
   isNull,
+  isNotNull,
+  count,
   type SQL
 } from 'drizzle-orm'
 import { type DBExecutor } from '../types'
@@ -71,10 +74,11 @@ type MemberAggregatesRow = {
   total: number | null
 }
 
-export const readMemberAggregates = async (
+const readMemberAggregatesForRoles = async (
   filters: MemberAggregatesFilters & {
     user: AccessScope
-  }
+  },
+  allowedRoles: readonly string[]
 ): Promise<Array<MemberAggregatesResult>> => {
   const {
     organizationId,
@@ -84,7 +88,6 @@ export const readMemberAggregates = async (
     user
   } = filters
 
-  const allowedRoles = ['root', 'bph', 'bpk']
   if (!allowedRoles.includes(user.role)) {
     return []
   }
@@ -167,6 +170,7 @@ export const readMemberAggregates = async (
       count(m.id)::int AS "total"
     FROM org_tree ot
     LEFT JOIN member m ON m.organization_id = ot.id
+      AND m.deleted_at IS NULL
       ${isAlumn !== undefined ? sql`AND m.is_alumn = ${isAlumn}` : sql``}
       ${isCertifiedMentor !== undefined ? sql`AND m.is_certified_mentor = ${isCertifiedMentor}` : sql``}
       ${isCertifiedInstructor !== undefined ? sql`AND m.is_certified_instructor = ${isCertifiedInstructor}` : sql``}
@@ -229,6 +233,21 @@ export const readMemberAggregates = async (
   return Object.values(accumulated)
 }
 
+/** Agregat Kader untuk permukaan Kekaderan umum. */
+export const readMemberAggregates = async (
+  filters: MemberAggregatesFilters & { user: AccessScope }
+): Promise<Array<MemberAggregatesResult>> =>
+  readMemberAggregatesForRoles(filters, ['root', 'bph', 'bpk'])
+
+/**
+ * Agregat Kader yang hanya boleh muncul pada detail Struktur. BPW menerima
+ * angka tanpa memperoleh pembaca daftar atau identitas Kader umum.
+ */
+export const readBranchDetailMemberAggregates = async (
+  filters: MemberAggregatesFilters & { user: AccessScope }
+): Promise<Array<MemberAggregatesResult>> =>
+  readMemberAggregatesForRoles(filters, ['root', 'bph', 'bpw'])
+
 /**
  * How many **living** Kader sit directly in one Struktur — the `nol Member`
  * half of the deletion prerequisite (spec §3).
@@ -251,6 +270,28 @@ export const countLiveMembersByOrganization = async (
     .where(
       and(eq(member.organizationId, organizationId), isNull(member.deletedAt))
     )
+
+  return Number(row?.count ?? 0)
+}
+
+/**
+ * Berapa Kader yang **pernah** ada di Struktur ini — tanpa filter
+ * `deleted_at` sama sekali, sengaja beda dari `countLiveMembersByOrganization`.
+ *
+ * Ini separuh gerbang Hapus Selamanya (ADR 0019), yang menutup persis lubang
+ * yang membuat ADR 0004 menolak hard delete Struktur kosong: "nol Member
+ * hidup" tidak berarti "tidak pernah punya Member" — seorang Kader yang sudah
+ * di-soft-delete tetap memegang Nomor Induk yang tercetak dari `code`
+ * Struktur ini. Hanya baris ini yang membuktikan `code`-nya tidak pernah
+ * tersusun ke Nomor Induk siapa pun.
+ */
+export const countMembersEverByOrganization = async (
+  organizationId: string
+): Promise<number> => {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(member)
+    .where(eq(member.organizationId, organizationId))
 
   return Number(row?.count ?? 0)
 }
@@ -389,30 +430,191 @@ export const readMemberByRegisterNumber = async (
   return found ?? null
 }
 
+/**
+ * Lapis 1 (ADR 0021) — soft delete, Akun Kader ikut. **Tidak lagi membuang
+ * baris `user`**: itu adalah bug yang membuat lapis 2 setengah bekerja
+ * (orangnya kembali, loginnya tidak). `user.connected_member_id` tetap utuh
+ * sehingga `restoreMember` tahu Akun mana yang harus dipulihkan bersamanya.
+ */
 export const deleteMember = async (id: string): Promise<void> => {
+  const deletedAt = new Date()
   await db.transaction(async (tx) => {
-    await tx
-      .update(member)
-      .set({ deletedAt: new Date() })
-      .where(eq(member.id, id))
+    await tx.update(member).set({ deletedAt }).where(eq(member.id, id))
 
-    await tx.delete(userTable).where(eq(userTable.connectedMemberId, id))
+    await tx
+      .update(userTable)
+      .set({ deletedAt })
+      .where(eq(userTable.connectedMemberId, id))
   })
+}
+
+/**
+ * Lapis 2 (ADR 0021) — mengembalikan Kader dan Akun-nya sekaligus, satu-satunya
+ * arah yang ada: Terhapus selalu pulang sebagai hidup, sama seperti
+ * `restoreOrganization` selalu mendarat di Aktif.
+ */
+export const restoreMember = async (id: string): Promise<void> => {
+  await db.transaction(async (tx) => {
+    await tx.update(member).set({ deletedAt: null }).where(eq(member.id, id))
+
+    await tx
+      .update(userTable)
+      .set({ deletedAt: null })
+      .where(eq(userTable.connectedMemberId, id))
+  })
+}
+
+/**
+ * Lapis 3 (ADR 0021) — menghapus baris Kader dari basis data sungguhan.
+ * Akun-nya ikut lewat `ON DELETE CASCADE` pada `user.connected_member_id`
+ * (satu-satunya cascade skema yang disengaja di seluruh basis data), jadi
+ * tidak ada langkah kedua di sini seperti `hardDeleteOrganization` perlukan
+ * untuk Akun kepengurusan.
+ *
+ * Pemanggil wajib memeriksa `checkHardDeletionMember` **sebelum** memanggil
+ * ini — fungsi ini sendiri tidak mengulang pemeriksaan.
+ */
+export const hardDeleteMember = async (id: string): Promise<void> => {
+  await db.delete(member).where(eq(member.id, id)) // ADR_0021_SANCTIONED_HARD_DELETE
+}
+
+export type DeletedMember = {
+  id: string
+  name: string
+  registerNumber: string
+  organizationId: string
+  organizationName: string
+  deletedAt: Date
+}
+
+/**
+ * Kader Terhapus, **mengikuti Cakupan** — sengaja berbeda dari
+ * `readDeletedOrganizations`, yang terpusat karena penghapusan Struktur
+ * memang tersentralisasi. Penghapusan Kader terdesentralisasi (BPK PD boleh
+ * melakukannya), jadi pemulihannya ikut terdesentralisasi (ADR 0021).
+ *
+ * Dipanggil hanya di belakang `requireMemberTrashAccess`, sama seperti
+ * `readDeletedOrganizations` hanya dipanggil di belakang
+ * `requireStrukturRestoreAccess`.
+ */
+export const readDeletedMembers = async (filters: {
+  user: AccessScope
+  id?: string[]
+}): Promise<DeletedMember[]> => {
+  const allowedOrgIds = await fetchAllowedOrgIds(filters.user)
+  if (allowedOrgIds.length === 0) return []
+
+  const where: SQL[] = [
+    isNotNull(member.deletedAt),
+    inArray(member.organizationId, allowedOrgIds)
+  ]
+  if (filters.id) {
+    if (filters.id.length === 0) return []
+    where.push(inArray(member.id, filters.id))
+  }
+
+  const rows = await db
+    .select({
+      id: member.id,
+      name: member.name,
+      registerNumber: member.registerNumber,
+      organizationId: member.organizationId,
+      organizationName: organization.name,
+      deletedAt: member.deletedAt
+    })
+    .from(member)
+    .innerJoin(organization, eq(member.organizationId, organization.id))
+    .where(and(...where))
+    .orderBy(desc(member.deletedAt))
+
+  return rows.map((row) => ({ ...row, deletedAt: row.deletedAt as Date }))
+}
+
+/**
+ * Separuh prasyarat Hapus Selamanya Kader (ADR 0021) yang tinggal di berkas
+ * ini karena baris yang dihitung adalah `member_mutation` — lima yang lain
+ * (Daurah peserta/instruktur, akademik, karier, riwayat organisasi) tinggal
+ * di berkas domain masing-masing, sama seperti `checkHardDeletion` Struktur
+ * menyusun prasyaratnya dari empat count terpisah.
+ */
+export const countMutationsByMember = async (
+  memberId: string
+): Promise<number> => {
+  const [row] = await db
+    .select({ total: count() })
+    .from(memberMutation)
+    .where(eq(memberMutation.memberId, memberId))
+
+  return Number(row?.total ?? 0)
 }
 
 export const updateMember = async (
   values: Partial<MemberInsertValues>,
-  id: string
+  id: string,
+  tx?: DBExecutor
 ): Promise<Array<Member>> => {
-  return await db.transaction(async (tx) => {
-    await tx.update(member).set(values).where(eq(member.id, id))
+  const run = async (executor: DBExecutor) => {
+    await executor.update(member).set(values).where(eq(member.id, id))
 
-    return await tx
+    return await executor
       .with(withMemberCTE)
       .select()
       .from(withMemberCTE)
       .where(eq(withMemberCTE.id, id))
-  })
+  }
+
+  return tx ? await run(tx) : await db.transaction(run)
+}
+
+/**
+ * Mutasi (ADR 0020): moves a Kader across a Cakupan boundary. Touches
+ * `member.organization_id` and nothing else on that row — NIA, Akun, and
+ * Daurah history are untouched — and always leaves exactly one
+ * `member_mutation` row behind recording where it came from, where it went,
+ * and who moved it. The two writes share one transaction so a mutation is
+ * never recorded without having happened, or vice versa.
+ *
+ * Takes an optional `tx` so a caller that also edits other fields on the
+ * same member in the same request (`updateMemberAction`) can fold both
+ * writes into one transaction — an org change and its `member_mutation` row
+ * must not end up committed while an unrelated field edit in the same save
+ * rolls back, or vice versa.
+ */
+export const mutateMember = async (
+  memberId: string,
+  toOrganizationId: string,
+  movedBy: string,
+  tx?: DBExecutor
+): Promise<Array<Member>> => {
+  const run = async (executor: DBExecutor) => {
+    const [current] = await executor
+      .select({ organizationId: member.organizationId })
+      .from(member)
+      .where(eq(member.id, memberId))
+      .limit(1)
+
+    if (!current) throw new Error('Kader tidak ditemukan')
+
+    await executor
+      .update(member)
+      .set({ organizationId: toOrganizationId })
+      .where(eq(member.id, memberId))
+
+    await executor.insert(memberMutation).values({
+      memberId,
+      fromOrganizationId: current.organizationId,
+      toOrganizationId,
+      movedBy
+    })
+
+    return await executor
+      .with(withMemberCTE)
+      .select()
+      .from(withMemberCTE)
+      .where(eq(withMemberCTE.id, memberId))
+  }
+
+  return tx ? await run(tx) : await db.transaction(run)
 }
 
 type OrgRef = {
@@ -755,9 +957,11 @@ export const readMemberDistributionByOrgType = async (
       AND m.is_alumn = false
       AND m.is_suspended = false
       AND m.is_non_active = false
+      AND m.deleted_at IS NULL
     GROUP BY root_org.id, root_org.name
     HAVING count(m.id) > 0
     ORDER BY count(m.id) DESC
+    LIMIT 10
   `)
 
   return (
