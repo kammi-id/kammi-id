@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useRef, useState, useEffect, useTransition } from 'react'
-import { createImagePreview } from '~/lib/api/image-preview'
+import { createImagePreview, imagePreviewSrc } from '~/lib/api/image-preview'
 import { toast } from 'sonner'
 import { cn } from '~/lib/shadcn/utils'
 import { uploadImageAction, getSignedUrlAction } from '~/lib/actions/storage'
@@ -125,7 +125,7 @@ export const ProfileAvatar = ({
       >
         {preview ? (
           <img
-            src={preview}
+            src={imagePreviewSrc(preview)}
             alt={`Foto ${name}`}
             className='h-full w-full object-cover'
           />

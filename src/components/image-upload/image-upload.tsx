@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useRef, useState, useEffect } from 'react'
-import { createImagePreview } from '~/lib/api/image-preview'
+import { createImagePreview, imagePreviewSrc } from '~/lib/api/image-preview'
 import { toast } from 'sonner'
 import { Input } from '~/components/shadcn/ui/input'
 import {
@@ -149,7 +149,7 @@ const ImageUpload = ({
           {preview ? (
             <>
               <img
-                src={preview}
+                src={imagePreviewSrc(preview)}
                 alt='Preview'
                 className='h-full w-full object-cover'
               />
@@ -213,7 +213,7 @@ const ImageUpload = ({
           >
             {preview ? (
               <img
-                src={preview || ''}
+                src={imagePreviewSrc(preview)}
                 alt='Preview'
                 className='h-full w-full object-cover'
               />
