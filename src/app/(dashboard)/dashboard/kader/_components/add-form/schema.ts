@@ -1,12 +1,9 @@
 import { z } from 'zod'
-
-const booleanSchema = z.preprocess((val) => {
-  if (typeof val === 'string') {
-    if (val.toLowerCase() === 'true') return true
-    if (val.toLowerCase() === 'false') return false
-  }
-  return val
-}, z.boolean())
+import {
+  birthDateFormField,
+  refineAb1Certification,
+  booleanFormField as booleanSchema
+} from '~/lib/validation/member'
 
 /**
  * Ketiga boolean di bawah bukan tiga sumbu bebas — ADR-0001 menetapkan seorang
@@ -26,7 +23,7 @@ export const memberSchema = z
     phone: z.string().optional().nullable(),
     photo: z.string().optional().nullable(),
     birthPlace: z.string().optional().nullable(),
-    birthDate: z.string().optional().nullable(),
+    birthDate: birthDateFormField,
     addressProvince: z.string().optional().nullable(),
     addressCity: z.string().optional().nullable(),
     addressDistrict: z.string().optional().nullable(),
@@ -58,3 +55,4 @@ export const memberSchema = z
       })
     }
   })
+  .superRefine(refineAb1Certification)

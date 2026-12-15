@@ -1,5 +1,5 @@
 # Stage 1: Install dependencies
-FROM oven/bun:1.3.11 AS deps
+FROM oven/bun:1.4.0 AS deps
 WORKDIR /app
 
 # Copy configuration files
@@ -9,7 +9,7 @@ COPY package.json bun.lock* bunfig.toml* ./
 RUN bun install --frozen-lockfile
 
 # Stage 2: Build the application
-FROM oven/bun:1.3.11 AS builder
+FROM oven/bun:1.4.0 AS builder
 WORKDIR /app
 
 # Copy node_modules from deps stage
@@ -24,7 +24,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN bun run build
 
 # Stage 3: Runner
-FROM oven/bun:1.3.11-slim AS runner
+FROM oven/bun:1.4.0-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -34,13 +34,25 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN groupadd --system --gid 1001 nodejs && \
     useradd --system --uid 1001 --gid nodejs nextjs
 
-# Set correct permissions for prerender cache
-RUN mkdir .next && chown nextjs:nodejs .next
+# Set correct permissions for prerender cache and image optimization cache
+RUN mkdir -p .next/cache && chown -R nextjs:nodejs .next
 
 # Copy standalone build and necessary assets
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+
+# ADR 0008: the runner carries duplicate preflight, Drizzle's runtime
+# migrator, and migration files so a one-shot container can check and migrate
+# the database before the application starts.
+COPY --from=deps --chown=nextjs:nodejs /app/node_modules ./node_modules
+COPY --from=builder --chown=nextjs:nodejs /app/tsconfig.json ./tsconfig.json
+COPY --from=builder --chown=nextjs:nodejs /app/src/db/__migrations ./src/db/__migrations
+COPY --from=builder --chown=nextjs:nodejs /app/src/scripts/check-duplicates.ts ./src/scripts/check-duplicates.ts
+COPY --from=builder --chown=nextjs:nodejs /app/src/scripts/migrate.ts ./src/scripts/migrate.ts
+COPY --from=builder --chown=nextjs:nodejs /app/src/lib/db-guard ./src/lib/db-guard
+COPY --chown=nextjs:nodejs docker-entrypoint.sh ./docker-entrypoint.sh
+RUN chmod +x ./docker-entrypoint.sh
 
 USER nextjs
 
@@ -51,4 +63,5 @@ ENV HOSTNAME="0.0.0.0"
 
 # server.js is created by next build from the standalone output
 # https://nextjs.org/docs/pages/api-reference/next-config-js/output#automatically-copying-traced-files
+ENTRYPOINT ["./docker-entrypoint.sh"]
 CMD ["bun", "server.js"]

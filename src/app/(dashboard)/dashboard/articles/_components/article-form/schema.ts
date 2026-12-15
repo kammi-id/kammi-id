@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isReservedStrukturPath } from '~/lib/struktur/reserved-paths'
 
 export const ArticleInputSchema = z
   .object({
@@ -17,6 +18,11 @@ export const ArticleInputSchema = z
       ),
     body: z.unknown(),
     featuredImage: z.string().optional(),
+    // Galeri berdampingan dengan Gambar Utama, tidak menggantikannya — ADR
+    // 0017. Tidak ada refinement "wajib non-kosong": Galeri selalu opsional
+    // untuk kedua tipe artikel, beda dari featuredImage yang wajib untuk Berita.
+    galleryImages: z.array(z.string()).default([]),
+    penulis: z.string().optional(),
     status: z.enum(['draft', 'published', 'archived']),
     tags: z.array(z.string()).default([]),
     categoryId: z.string().uuid().optional(),
@@ -25,6 +31,34 @@ export const ArticleInputSchema = z
   .refine((data) => data.type !== 'blog' || Boolean(data.publishedAt), {
     message: 'Tanggal wajib diisi untuk artikel blog',
     path: ['publishedAt']
+  })
+  // Gambar utama wajib untuk Berita (`type === 'blog'`) supaya daftar Berita
+  // tidak pernah tampil setengah bergambar — tetap opsional untuk Halaman.
+  // Kolom DB `featuredImage` tetap nullable: kewajiban ini murni di level
+  // Zod, berlaku saat SUBMIT form, bukan saat membaca baris lama tanpa
+  // gambar utama (baca tidak lewat skema ini sama sekali).
+  .refine((data) => data.type !== 'blog' || Boolean(data.featuredImage), {
+    message: 'Gambar utama wajib diisi untuk artikel blog',
+    path: ['featuredImage']
+  })
+  // Tiket 09 (Halaman beralamat akar): Permalink Halaman disajikan sebagai
+  // `/<slug>` — segmen tunggal langsung di bawah Situs Struktur (lihat
+  // `[strukturSlug]/[slug]/page.tsx`). Kalau slug itu bertabrakan dengan
+  // alamat milik sistem (`RESERVED_STRUKTUR_PATHS`), baris ini akan
+  // tersimpan sukses tapi tidak akan PERNAH terbaca di alamatnya — Next.js
+  // rute statis (mis. `/berita`) menang, atau proxy sudah memotong path itu
+  // duluan. Ditolak di sini, saat simpan, bukan diam-diam gagal di jalur
+  // baca. Hanya berlaku untuk `type: 'page'` — permalink Berita (`blog`)
+  // hidup di bawah `/berita/<tahun>/<bulan>/<slug>` dan tidak pernah
+  // bertabrakan dengan segmen akar ini.
+  .superRefine((data, ctx) => {
+    if (data.type === 'page' && isReservedStrukturPath(data.slug)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['slug'],
+        message: `Permalink "/${data.slug}" dipakai sistem — pilih alamat lain.`
+      })
+    }
   })
 
 export type ArticleInput = z.infer<typeof ArticleInputSchema>

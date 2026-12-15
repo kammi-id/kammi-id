@@ -203,25 +203,27 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
           </div>
         </div>
 
-        <div>
-          <h2 className='text-muted-foreground font-geist-mono mb-3 text-[11px] font-medium tracking-widest uppercase'>
-            Perangkat Pengkaderan
-          </h2>
-          <div className='divide-border/60 divide-y rounded-lg border px-3'>
-            <Toggle
-              name='isCertifiedMentor'
-              label='Pemandu'
-              description='Lulus DM dan bersertifikat pemandu'
-              defaultChecked={member.isCertifiedMentor}
-            />
-            <Toggle
-              name='isCertifiedInstructor'
-              label='Instruktur'
-              description='Lulus TFI dan bersertifikat instruktur'
-              defaultChecked={member.isCertifiedInstructor}
-            />
+        {selectedStatus !== 'ab1' && (
+          <div>
+            <h2 className='text-muted-foreground font-geist-mono mb-3 text-[11px] font-medium tracking-widest uppercase'>
+              Perangkat Pengkaderan
+            </h2>
+            <div className='divide-border/60 divide-y rounded-lg border px-3'>
+              <Toggle
+                name='isCertifiedMentor'
+                label='Pemandu'
+                description='Lulus DPMK dan bersertifikat pemandu'
+                defaultChecked={member.isCertifiedMentor}
+              />
+              <Toggle
+                name='isCertifiedInstructor'
+                label='Instruktur'
+                description='Lulus TFI dan bersertifikat instruktur'
+                defaultChecked={member.isCertifiedInstructor}
+              />
+            </div>
           </div>
-        </div>
+        )}
 
         {orgHierarchySlot}
       </aside>
@@ -244,7 +246,7 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
                     Telah mengikuti DPMK
                   </p>
                   {!hasDpmk && (
-                    <WarningTooltip message='Belum ada entry DPMK di riwayat daurah' />
+                    <WarningTooltip message='Sertifikasi Tanpa Riwayat — belum ada entry DPMK, lengkapi riwayat daurah' />
                   )}
                 </div>
               </div>
@@ -259,7 +261,7 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
                     Telah mengikuti TFI
                   </p>
                   {!hasTfi && (
-                    <WarningTooltip message='Belum ada entry TFI di riwayat daurah' />
+                    <WarningTooltip message='Sertifikasi Tanpa Riwayat — belum ada entry TFI, lengkapi riwayat daurah' />
                   )}
                 </div>
               </div>
@@ -271,7 +273,7 @@ export const ProfileSidebar = ({ orgHierarchySlot }: ProfileSidebarProps) => {
               Belum ada perangkat pengkaderan.
             </p>
             <p className='text-muted-foreground/60 mt-1 text-xs'>
-              Diperoleh setelah lulus DM atau TFI.
+              Diperoleh setelah lulus DPMK atau TFI.
             </p>
           </div>
         )}
