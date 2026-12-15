@@ -19,9 +19,11 @@ const { fetchRemoteImage, isPublicIpAddress } = await import('./remote-image')
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])
 const realFetch = globalThis.fetch
 
-const stubFetch = (handler: (url: string) => Response) => {
-  globalThis.fetch = (async (input: string | URL) =>
-    handler(String(input))) as typeof fetch
+const stubFetch = (
+  handler: (url: string, options?: RequestInit) => Response
+) => {
+  globalThis.fetch = (async (input: string | URL, options?: RequestInit) =>
+    handler(String(input), options)) as typeof fetch
 }
 
 afterEach(() => {
@@ -81,6 +83,28 @@ describe('isPublicIpAddress', () => {
 })
 
 describe('fetchRemoteImage', () => {
+  test('menghubungi IP yang diperiksa pada setiap pengalihan dan mempertahankan Host', async () => {
+    dnsTable.set('gambar.test', ['93.184.216.34'])
+    dnsTable.set('cdn.test', ['2606:4700:4700::1111'])
+    const calls: string[][] = []
+    stubFetch((url, options) => {
+      calls.push([url, new Headers(options?.headers).get('host') ?? ''])
+      if (calls.length === 1)
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://cdn.test//foto.png?v=1' }
+        })
+      return new Response(PNG_BYTES, {
+        headers: { 'content-type': 'image/png' }
+      })
+    })
+    await fetchRemoteImage('https://gambar.test/a.png')
+    expect(calls).toEqual([
+      ['https://93.184.216.34/a.png', 'gambar.test'],
+      ['https://[2606:4700:4700::1111]//foto.png?v=1', 'cdn.test']
+    ])
+  })
+
   test('menolak skema selain http/https', async () => {
     await expect(fetchRemoteImage('file:///etc/passwd')).rejects.toThrow(
       'harus http:// atau https://'

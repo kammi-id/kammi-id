@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 
 import { getLogger } from '~/lib/logger'
 import {
@@ -87,9 +88,9 @@ const isPublicIpv6 = (ip: string): boolean => {
  * jaringan dalamnya sendiri.
  */
 export const isPublicIpAddress = (ip: string): boolean =>
-  ip.includes(':') ? isPublicIpv6(ip) : isPublicIpv4(ip)
+  isIP(ip) === 6 ? isPublicIpv6(ip) : isIP(ip) === 4 && isPublicIpv4(ip)
 
-const assertPublicHost = async (hostname: string): Promise<void> => {
+const resolvePublicHost = async (hostname: string): Promise<string> => {
   // Hostname berupa IP literal pun lewat sini: `lookup` mengembalikannya apa
   // adanya, jadi tidak ada jalan pintas yang melewatkan pemeriksaan.
   let addresses: { address: string }[]
@@ -103,6 +104,8 @@ const assertPublicHost = async (hostname: string): Promise<void> => {
     !addresses.every((a) => isPublicIpAddress(a.address))
   )
     throw new Error(`Alamat ${hostname} tidak boleh diakses dari server.`)
+  return (addresses.find(({ address }) => isIP(address) === 4) ?? addresses[0])
+    .address
 }
 
 const readCappedBytes = async (response: Response): Promise<ArrayBuffer> => {
@@ -142,14 +145,8 @@ const readCappedBytes = async (response: Response): Promise<ArrayBuffer> => {
  * Mengambil gambar dari alamat publik dan mengembalikannya sebagai `File`,
  * siap diserahkan ke `storage.uploadFile`.
  *
- * Setiap loncatan pengalihan divalidasi ulang — pengalihan adalah cara paling
- * umum melewati pemeriksaan yang cuma dilakukan sekali di URL pertama. Yang
- * TIDAK ditutup di sini: DNS rebinding, karena antara pemeriksaan dan
- * penyambungan `fetch` melakukan resolusinya sendiri. Menutup celah itu butuh
- * penyambungan ke IP yang sudah diverifikasi dengan header `Host` manual, dan
- * baik `fetch` Bun maupun Node tidak menyediakan kaitnya. Diterima dengan
- * sadar: pemanggilnya sudah harus punya sesi aktif, dan alamatnya diketik
- * seorang Humas, bukan pengunjung anonim.
+ * Sambungkan langsung ke IP publik yang telah diperiksa di setiap loncatan.
+ * Host asli tetap dipakai oleh Bun untuk virtual host dan TLS.
  */
 export const fetchRemoteImage = async (rawUrl: string): Promise<File> => {
   let url: URL
@@ -163,12 +160,24 @@ export const fetchRemoteImage = async (rawUrl: string): Promise<File> => {
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (url.protocol !== 'https:' && url.protocol !== 'http:')
       throw new Error('Alamat gambar harus http:// atau https://.')
-    await assertPublicHost(url.hostname)
+    if (url.username || url.password)
+      throw new Error('Alamat gambar tidak sah.')
+    const address = await resolvePublicHost(
+      url.hostname.replace(/^\[|\]$/g, '')
+    )
+    const host = isIP(address) === 6 ? `[${address}]` : address
+    const target = new URL(
+      url.protocol === 'https:' ? `https://${host}` : `http://${host}`
+    )
+    target.port = url.port
+    target.pathname = url.pathname
+    target.search = url.search
 
-    response = await fetch(url, {
+    response = await fetch(target, {
+      keepalive: false,
       redirect: 'manual',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      headers: { accept: 'image/*' }
+      headers: { accept: 'image/*', host: url.host }
     })
 
     if (response.status < 300 || response.status >= 400) break
