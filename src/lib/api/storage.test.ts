@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, mock } from 'bun:test'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -241,6 +241,11 @@ describe('storage.deleteFile', () => {
     await expect(
       storage.deleteFile('uploads/tidak-ada.txt')
     ).resolves.toBeUndefined()
+  })
+
+  it('menolak penghapusan lewat direktori yang merujuk ke luar volume', async () => {
+    await symlink(dirname(root), join(root, 'alias'))
+    await expect(storage.deleteFile('alias/luar.txt')).rejects.toThrow()
   })
 
   it('menolak kunci yang keluar dari akar', async () => {
